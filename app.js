@@ -287,6 +287,76 @@ function getUserPreferences() {
 }
 window.getUserPreferences = getUserPreferences;
 
+// ==========================================================================
+// CALENDAR MONTH & TRADE TIMESTAMP HELPERS
+// Ensures "This Month" / "Last Month" trackers reset accurately at month rollover
+// ==========================================================================
+function getTradeTimestampMs(trade) {
+  if (!trade) return null;
+  const candidates = [trade.timestamp, trade.createdAt];
+  for (const val of candidates) {
+    if (val === undefined || val === null || val === '') continue;
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      return val < 1e12 ? val * 1000 : val;
+    }
+    if (typeof val === 'object') {
+      if (typeof val.toMillis === 'function') {
+        const ms = val.toMillis();
+        if (Number.isFinite(ms) && ms > 0) return ms;
+      }
+      if (typeof val.seconds === 'number' && Number.isFinite(val.seconds)) {
+        return val.seconds * 1000 + Math.floor((val.nanoseconds || 0) / 1e6);
+      }
+    }
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (/^\d+$/.test(trimmed)) {
+        const num = Number(trimmed);
+        if (Number.isFinite(num) && num > 0) return num < 1e12 ? num * 1000 : num;
+      }
+      const parsed = Date.parse(trimmed);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  const idNum = Number(trade.id);
+  if (Number.isFinite(idNum) && idNum >= 1577836800000 && idNum <= 4102444800000) {
+    return idNum;
+  }
+  return null;
+}
+
+function getYearMonthInTimezone(ms, timeZone) {
+  const tz = timeZone || (typeof getUserPreferences === 'function' ? getUserPreferences().timezone : 'Africa/Lagos');
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: 'numeric'
+    }).formatToParts(new Date(ms));
+    const y = Number(parts.find(p => p.type === 'year')?.value);
+    const m = Number(parts.find(p => p.type === 'month')?.value);
+    if (Number.isFinite(y) && Number.isFinite(m)) {
+      return { year: y, month: m };
+    }
+  } catch (_) {}
+  const d = new Date(ms);
+  return { year: d.getFullYear(), month: d.getMonth() + 1 };
+}
+
+function isTradeInMonth(trade, offsetMonths = 0, refNowMs = Date.now()) {
+  const ts = getTradeTimestampMs(trade);
+  if (!ts) return false;
+  const tz = typeof getUserPreferences === 'function' ? getUserPreferences().timezone : 'Africa/Lagos';
+  const nowYM = getYearMonthInTimezone(refNowMs, tz);
+  const targetDate = new Date(Date.UTC(nowYM.year, (nowYM.month - 1) + offsetMonths, 1));
+  const targetYear = targetDate.getUTCFullYear();
+  const targetMonth = targetDate.getUTCMonth() + 1;
+  const tradeYM = getYearMonthInTimezone(ts, tz);
+  return tradeYM.year === targetYear && tradeYM.month === targetMonth;
+}
+window.getTradeTimestampMs = getTradeTimestampMs;
+window.isTradeInMonth = isTradeInMonth;
+
 // Supported Global Forex & Trading Currencies
 const CURRENCY_SYMBOLS = {
   USD: '$',
@@ -915,11 +985,13 @@ document.addEventListener('DOMContentLoaded', () => {
         customTrades = JSON.parse(localStorage.getItem('dma_trades') || '[]');
       } catch (_) {}
 
+      const monthlyTrades = customTrades.filter(t => isTradeInMonth(t, 0));
+
       let totalNet = 0;
       let totalFollowed = 0;
       let totalBroken = 0;
 
-      customTrades.forEach(t => {
+      monthlyTrades.forEach(t => {
         const pnl = Number(t.pnl) || 0;
         totalNet += pnl;
         if (t.isCompliant) {
@@ -929,10 +1001,11 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       });
 
+      const hasMonthlyTrades = monthlyTrades.length > 0;
       const hasTrades = customTrades.length > 0;
 
       if (netPnlEl) {
-        if (!hasTrades) {
+        if (!hasMonthlyTrades) {
           netPnlEl.textContent = formatMoney(0, { noSign: true });
           netPnlEl.className = 'net-pnl neutral';
         } else {
@@ -1004,6 +1077,7 @@ document.addEventListener('DOMContentLoaded', () => {
     updateDashboardMetrics();
     window.addEventListener('dma-auth-changed', updateDashboardMetrics);
     window.addEventListener('storage', updateDashboardMetrics);
+    window.addEventListener('focus', updateDashboardMetrics);
   }
   initDashboardModule();
 });
@@ -1079,6 +1153,7 @@ document.addEventListener('DOMContentLoaded', () => {
       card.setAttribute('data-asset', t.asset || 'XAUUSD');
       card.setAttribute('data-direction', (t.direction || 'long').toLowerCase());
       card.setAttribute('data-setup', t.strategyKey || 'reversal');
+      card.setAttribute('data-setup-name', strategyTitle);
       card.setAttribute('data-date', dateAttr);
       card.setAttribute('data-time', displayTime);
       card.setAttribute('data-timestamp', t.timestamp || Date.now());
@@ -1222,7 +1297,19 @@ document.addEventListener('DOMContentLoaded', () => {
     function renderAllJournalTrades(force = false) {
       try {
         const customTrades = JSON.parse(localStorage.getItem('dma_trades') || '[]');
-        const currentHash = JSON.stringify(customTrades.map(t => [t.id, t.pnl, t.asset, t.isCompliant, t.timestamp]));
+        const currentHash = JSON.stringify(customTrades.map(t => [
+          t.id,
+          t.pnl,
+          t.asset,
+          t.direction,
+          t.strategyKey,
+          t.strategy,
+          t.isCompliant,
+          t.notes,
+          t.updatedAt,
+          t.timestamp,
+          Array.isArray(t.screenshots) ? t.screenshots.length : (t.screenshotUrl || '')
+        ]));
         if (!force && (journalList.children?.length || 0) > 0 && lastRenderedJournalHash === currentHash) {
           return; // Skip destructive wipe if data has not changed
         }
@@ -1301,6 +1388,9 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       } catch (_) {}
 
+      if (typeof populateJournalPlaybookFilters === 'function') {
+        populateJournalPlaybookFilters();
+      }
       applyAllJournalFilters();
       if (typeof renderCalendarHeatmap === 'function') {
         renderCalendarHeatmap();
@@ -1353,7 +1443,9 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (filterType === 'month') {
-        if (cardDateAttr === 'today' || cardDateAttr === 'yesterday') return true;
+        if (rawTimestamp) {
+          return isTradeInMonth({ timestamp: rawTimestamp }, 0);
+        }
         return tradeDate.getTime() >= startOfMonth;
       }
 
@@ -1389,7 +1481,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const asset = (card.getAttribute('data-asset') || '').toLowerCase();
         const direction = (card.getAttribute('data-direction') || '').toLowerCase();
         const setup = (card.getAttribute('data-setup') || '').toLowerCase();
-        const setupName = (card.querySelector('.setup-name')?.textContent || '').toLowerCase();
+        const setupNameAttr = (card.getAttribute('data-setup-name') || '').toLowerCase();
+        const setupName = (card.querySelector('.setup-name')?.textContent || setupNameAttr || '').toLowerCase();
         const notes = (card.getAttribute('data-notes') || '').toLowerCase();
         const tags = (card.getAttribute('data-tags') || '').toLowerCase();
         const compliance = card.getAttribute('data-compliance') === 'true' || card.classList.contains('followed');
@@ -1410,7 +1503,17 @@ document.addEventListener('DOMContentLoaded', () => {
         let matchAdv = true;
         if (advFilters.asset !== 'all' && asset !== advFilters.asset.toLowerCase()) matchAdv = false;
         if (advFilters.direction !== 'all' && direction !== advFilters.direction.toLowerCase()) matchAdv = false;
-        if (advFilters.setup !== 'all' && setup !== advFilters.setup.toLowerCase()) matchAdv = false;
+        if (advFilters.setup !== 'all') {
+          const targetSetup = advFilters.setup.toLowerCase();
+          const pbSelectEl = document.getElementById('journal-playbook-filter');
+          const selectedOpt = pbSelectEl?.querySelector(`option[value="${CSS.escape ? CSS.escape(advFilters.setup) : advFilters.setup}"]`);
+          const targetName = (selectedOpt?.getAttribute('data-setup-name') || selectedOpt?.textContent || '').trim().toLowerCase();
+          const matchesKey = setup === targetSetup;
+          const matchesName = targetName && (setupName === targetName || setupNameAttr === targetName);
+          if (!matchesKey && !matchesName) {
+            matchAdv = false;
+          }
+        }
         if (advFilters.account !== 'all' && (card.getAttribute('data-account-id') || 'acc_funded_100k') !== advFilters.account) matchAdv = false;
         let matchCalDate = true;
         if (activeCalFilteredDate) {
@@ -1578,6 +1681,14 @@ document.addEventListener('DOMContentLoaded', () => {
       if (searchInputEl) searchInputEl.value = '';
       if (clearBtnEl) clearBtnEl.style.display = 'none';
 
+      const pbFilterEl = document.getElementById('journal-playbook-filter');
+      if (pbFilterEl) {
+        pbFilterEl.value = 'all';
+        pbFilterEl.classList.remove('filter-active');
+      }
+      const mainFilterBtnEl = document.getElementById('main-filter-btn');
+      if (mainFilterBtnEl) mainFilterBtnEl.classList.remove('filter-active');
+
       document.querySelectorAll('.journal-tabs .tab-btn').forEach((t, idx) => {
         t.classList.toggle('active', idx === 0);
       });
@@ -1598,6 +1709,93 @@ document.addEventListener('DOMContentLoaded', () => {
       if (dateTo) dateTo.value = '';
 
       applyAllJournalFilters();
+    }
+
+    function syncPlaybookFilterUI() {
+      const pbSelect = document.getElementById('journal-playbook-filter');
+      if (pbSelect) {
+        if (pbSelect.querySelector(`option[value="${CSS.escape ? CSS.escape(advFilters.setup) : advFilters.setup}"]`)) {
+          pbSelect.value = advFilters.setup;
+        }
+        pbSelect.classList.toggle('filter-active', advFilters.setup !== 'all');
+      }
+      const setupPills = document.querySelectorAll('#adv-filter-setup .pill');
+      setupPills.forEach(p => {
+        p.classList.toggle('active', (p.getAttribute('data-val') || '').toLowerCase() === advFilters.setup.toLowerCase());
+      });
+      const mainFilterBtnEl = document.getElementById('main-filter-btn');
+      if (mainFilterBtnEl) {
+        const hasAnyAdv = advFilters.asset !== 'all' || advFilters.direction !== 'all' || advFilters.setup !== 'all' || advFilters.account !== 'all' || advFilters.date === 'custom';
+        mainFilterBtnEl.classList.toggle('filter-active', hasAnyAdv);
+      }
+    }
+
+    function populateJournalPlaybookFilters() {
+      const pbMap = new Map();
+      if (typeof window.getEffectivePlaybooks === 'function') {
+        window.getEffectivePlaybooks().forEach(pb => {
+          const key = String(pb.id || pb.key || '');
+          const name = String(pb.name || key).trim();
+          if (key && name) pbMap.set(key.toLowerCase(), { key, name });
+        });
+      }
+      try {
+        const trades = JSON.parse(localStorage.getItem('dma_trades') || '[]');
+        trades.forEach(t => {
+          const key = String(t.strategyKey || '').trim();
+          const name = String(t.strategy || '').trim();
+          if (key && !pbMap.has(key.toLowerCase())) {
+            const nameAlreadyPresent = Array.from(pbMap.values()).some(item => item.name.toLowerCase() === name.toLowerCase());
+            if (!nameAlreadyPresent) {
+              pbMap.set(key.toLowerCase(), { key, name: name || key });
+            }
+          }
+        });
+      } catch (_) {}
+
+      const entries = Array.from(pbMap.values());
+      const pbSelect = document.getElementById('journal-playbook-filter');
+      if (pbSelect) {
+        const currentVal = advFilters.setup || pbSelect.value || 'all';
+        pbSelect.innerHTML = '<option value="all">All Playbooks</option>';
+        entries.forEach(item => {
+          const opt = document.createElement('option');
+          opt.value = item.key;
+          opt.textContent = item.name;
+          opt.setAttribute('data-setup-name', item.name);
+          pbSelect.appendChild(opt);
+        });
+        if (currentVal !== 'all' && pbSelect.querySelector(`option[value="${CSS.escape ? CSS.escape(currentVal) : currentVal}"]`)) {
+          pbSelect.value = currentVal;
+        } else if (currentVal !== 'all') {
+          pbSelect.value = 'all';
+          advFilters.setup = 'all';
+        }
+      }
+
+      const setupGroup = document.getElementById('adv-filter-setup');
+      if (setupGroup) {
+        const currentVal = advFilters.setup || 'all';
+        setupGroup.innerHTML = `<button class="pill${currentVal === 'all' ? ' active' : ''}" data-val="all">All Playbooks</button>`;
+        entries.forEach(item => {
+          const btn = document.createElement('button');
+          btn.className = `pill${currentVal.toLowerCase() === item.key.toLowerCase() ? ' active' : ''}`;
+          btn.setAttribute('data-val', item.key);
+          btn.textContent = item.name;
+          setupGroup.appendChild(btn);
+        });
+      }
+      syncPlaybookFilterUI();
+    }
+    window.populateJournalPlaybookFilters = populateJournalPlaybookFilters;
+
+    const journalPlaybookSelect = document.getElementById('journal-playbook-filter');
+    if (journalPlaybookSelect) {
+      journalPlaybookSelect.addEventListener('change', (e) => {
+        advFilters.setup = e.target.value || 'all';
+        syncPlaybookFilterUI();
+        applyAllJournalFilters();
+      });
     }
 
     // Tab buttons
@@ -1667,23 +1865,25 @@ document.addEventListener('DOMContentLoaded', () => {
     if (closeAdvFilterBtn) closeAdvFilterBtn.addEventListener('click', toggleFilterSheet);
     if (advFilterOverlay) advFilterOverlay.addEventListener('click', toggleFilterSheet);
 
-    document.querySelectorAll('#adv-filter-sheet .pill-group').forEach(group => {
-      const pills = group.querySelectorAll('.pill');
-      pills.forEach(pill => {
-        pill.addEventListener('click', () => {
-          pills.forEach(p => p.classList.remove('active'));
-          pill.classList.add('active');
+    const advFilterSheet = document.getElementById('adv-filter-sheet');
+    if (advFilterSheet) {
+      advFilterSheet.addEventListener('click', (e) => {
+        const pill = e.target.closest('.pill');
+        if (!pill) return;
+        const group = pill.closest('.pill-group');
+        if (!group) return;
+        group.querySelectorAll('.pill').forEach(p => p.classList.remove('active'));
+        pill.classList.add('active');
 
-          if (group.id === 'adv-filter-date') {
-            const val = pill.getAttribute('data-val');
-            const customWrap = document.getElementById('adv-custom-date-wrap');
-            if (customWrap) {
-              customWrap.style.display = val === 'custom' ? 'grid' : 'none';
-            }
+        if (group.id === 'adv-filter-date') {
+          const val = pill.getAttribute('data-val');
+          const customWrap = document.getElementById('adv-custom-date-wrap');
+          if (customWrap) {
+            customWrap.style.display = val === 'custom' ? 'grid' : 'none';
           }
-        });
+        }
       });
-    });
+    }
 
     if (applyAdvFilterBtn) {
       applyAdvFilterBtn.addEventListener('click', () => {
@@ -1708,6 +1908,7 @@ document.addEventListener('DOMContentLoaded', () => {
           qp.classList.toggle('active', qp.getAttribute('data-date-filter') === sheetDateVal);
         });
 
+        syncPlaybookFilterUI();
         toggleFilterSheet();
         applyAllJournalFilters();
       });
@@ -1725,6 +1926,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const inspectorBackdrop = document.getElementById('trade-inspector-backdrop');
     const closeInspectorBtn = document.getElementById('close-inspector-btn');
     const inspectorDoneBtn = document.getElementById('inspector-done-btn');
+    const editTradeBtn = document.getElementById('inspector-edit-trade-btn');
     const deleteTradeBtn = document.getElementById('inspector-delete-trade-btn');
 
     let currentInspectedCard = null;
@@ -1978,6 +2180,17 @@ document.addEventListener('DOMContentLoaded', () => {
         openTradeInspector(card);
       }
     });
+
+    if (editTradeBtn) {
+      editTradeBtn.addEventListener('click', () => {
+        if (!currentInspectedTradeId) return;
+        const tradeIdToEdit = currentInspectedTradeId;
+        closeTradeInspector();
+        if (typeof window.openEditTradeModal === 'function') {
+          window.openEditTradeModal(tradeIdToEdit);
+        }
+      });
+    }
 
     if (deleteTradeBtn) {
       deleteTradeBtn.addEventListener('click', async () => {
@@ -2609,18 +2822,24 @@ document.addEventListener('DOMContentLoaded', () => {
     b.m3.count = 0; b.m3.cost = 0;
     b.weeks.forEach(w => { w.actual = 0; w.ideal = 0; });
 
-    // Load custom logged trades
+    // Load custom logged trades and filter by active period
     let customTrades = [];
     try {
       customTrades = JSON.parse(localStorage.getItem('dma_trades') || '[]');
     } catch (_) {}
+
+    const filteredTrades = customTrades.filter(t => {
+      if (period === 'this_month') return isTradeInMonth(t, 0);
+      if (period === 'last_month') return isTradeInMonth(t, -1);
+      return true;
+    });
 
     let addedTotal = 0;
     let addedCompliant = 0;
     let addedActualPnl = 0;
     let addedFollowedPnl = 0;
 
-    customTrades.forEach(t => {
+    filteredTrades.forEach(t => {
       addedTotal += 1;
       const pnl = Number(t.pnl) || 0;
       addedActualPnl += pnl;
@@ -2767,7 +2986,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const stratMap = {};
         const assetMap = {};
 
-        customTrades.forEach(t => {
+        filteredTrades.forEach(t => {
           const isWin = (Number(t.pnl) > 0) || t.outcome === 'win';
           if (t.isCompliant) {
             followedCount++;
@@ -2903,7 +3122,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Render breach trades in mistake drawers if present
     try {
-      const customTrades = JSON.parse(localStorage.getItem('dma_trades') || '[]');
+      const allTrades = JSON.parse(localStorage.getItem('dma_trades') || '[]');
+      const customTrades = allTrades.filter(t => {
+        if (period === 'this_month') return isTradeInMonth(t, 0);
+        if (period === 'last_month') return isTradeInMonth(t, -1);
+        return true;
+      });
       ['m1', 'm2', 'm3'].forEach((mKey, idx) => {
         const drawer = document.getElementById(`${mKey}-drawer`);
         if (drawer) {
@@ -3150,6 +3374,7 @@ let activeStrategyKey = 'reversal';
 let activeDirection = 'long';
 let activeOutcome = 'win';
 let isConfluencesVerified = false;
+let currentEditingTradeId = null;
 
 // Post-Trade Debrief state in Log Trade Modal
 let activeLogGrade = 'A+';
@@ -3178,14 +3403,43 @@ function openLogTradeModal() {
   const backdrop = document.getElementById('log-trade-backdrop');
   if (!modal || !backdrop) return;
 
+  currentEditingTradeId = null;
+
+  const headingEl = document.getElementById('log-modal-heading');
+  if (headingEl) headingEl.textContent = 'POST-TRADE DEBRIEF & AUDIT';
+  const submitBtn = document.getElementById('commit-trade-btn');
+  if (submitBtn) submitBtn.textContent = 'COMMIT AUDITED TRADE & DEBRIEF';
+
   modal.classList.add('open');
   modal.setAttribute('aria-hidden', 'false');
   backdrop.classList.add('open');
   document.body.style.overflow = 'hidden';
 
+  if (typeof loadSavedPlaybooks === 'function') {
+    loadSavedPlaybooks();
+  }
+
+  const assetInput = document.getElementById('trade-asset-input');
+  if (assetInput && !assetInput.value.trim()) {
+    assetInput.value = 'XAUUSD';
+  }
+
+  activeDirection = 'long';
+  document.querySelectorAll('.dir-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-direction') === 'long');
+  });
+
+  const pnlInput = document.getElementById('trade-pnl-input');
+  if (pnlInput) pnlInput.value = '';
+
   const logStrategySelect = document.getElementById('log-strategy-select');
   if (logStrategySelect && activeStrategyKey) {
-    logStrategySelect.value = activeStrategyKey;
+    if (logStrategySelect.querySelector(`option[value="${CSS.escape ? CSS.escape(activeStrategyKey) : activeStrategyKey}"]`)) {
+      logStrategySelect.value = activeStrategyKey;
+    } else if (logStrategySelect.options.length > 0) {
+      activeStrategyKey = logStrategySelect.options[0].value;
+      logStrategySelect.value = activeStrategyKey;
+    }
   }
 
   updateModalStrategyHeader(activeStrategyKey);
@@ -3217,7 +3471,7 @@ function openLogTradeModal() {
   if (quickEditor) quickEditor.style.display = 'none';
 
   if (typeof setPnlSign === 'function') {
-    setPnlSign(activePnlSign || '+');
+    setPnlSign('+');
   }
 
   if (typeof updateAccountImpactReadout === 'function') {
@@ -3229,10 +3483,212 @@ function openLogTradeModal() {
   }
 }
 
+function openEditTradeModal(tradeId) {
+  const modal = document.getElementById('log-trade-modal');
+  const backdrop = document.getElementById('log-trade-backdrop');
+  if (!modal || !backdrop) return;
+
+  let storedTrades = [];
+  try {
+    storedTrades = JSON.parse(localStorage.getItem('dma_trades') || '[]');
+  } catch (_) {}
+
+  const trade = storedTrades.find(t => String(t.id) === String(tradeId));
+  if (!trade) {
+    if (typeof showAppToast === 'function') {
+      showAppToast({
+        title: 'Trade Not Found',
+        message: 'Could not locate this trade record for editing.',
+        type: 'warning'
+      });
+    }
+    return;
+  }
+
+  currentEditingTradeId = trade.id;
+
+  const headingEl = document.getElementById('log-modal-heading');
+  if (headingEl) headingEl.textContent = 'EDIT LOGGED TRADE';
+  const submitBtn = document.getElementById('commit-trade-btn');
+  if (submitBtn) submitBtn.textContent = 'SAVE TRADE CHANGES';
+
+  modal.classList.add('open');
+  modal.setAttribute('aria-hidden', 'false');
+  backdrop.classList.add('open');
+  document.body.style.overflow = 'hidden';
+
+  if (typeof loadSavedPlaybooks === 'function') {
+    loadSavedPlaybooks();
+  }
+
+  if (typeof populateAccountSelects === 'function') {
+    populateAccountSelects(trade.accountId);
+  }
+  const quickEditor = document.getElementById('account-quick-editor');
+  if (quickEditor) quickEditor.style.display = 'none';
+
+  const accountSelect = document.getElementById('log-account-select');
+  if (accountSelect && trade.accountId && accountSelect.querySelector(`option[value="${CSS.escape ? CSS.escape(trade.accountId) : trade.accountId}"]`)) {
+    accountSelect.value = trade.accountId;
+  }
+
+  const assetInput = document.getElementById('trade-asset-input');
+  if (assetInput) assetInput.value = trade.asset || 'XAUUSD';
+
+  const dir = (trade.direction || 'long').toLowerCase();
+  activeDirection = dir === 'short' ? 'short' : 'long';
+  document.querySelectorAll('.dir-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-direction') === activeDirection);
+  });
+
+  // Resolve playbook / strategy
+  const logStrategySelect = document.getElementById('log-strategy-select');
+  let targetKey = trade.strategyKey || '';
+  if (logStrategySelect) {
+    const hasKeyOption = targetKey && logStrategySelect.querySelector(`option[value="${CSS.escape ? CSS.escape(targetKey) : targetKey}"]`);
+    if (!hasKeyOption && trade.strategy) {
+      const matchedOpt = Array.from(logStrategySelect.options).find(o => o.textContent.trim().toLowerCase() === trade.strategy.trim().toLowerCase());
+      if (matchedOpt) targetKey = matchedOpt.value;
+    }
+    if (targetKey && !logStrategySelect.querySelector(`option[value="${CSS.escape ? CSS.escape(targetKey) : targetKey}"]`)) {
+      const opt = document.createElement('option');
+      opt.value = targetKey;
+      opt.textContent = trade.strategy || targetKey;
+      logStrategySelect.appendChild(opt);
+      if (!tradeStrategies[targetKey]) {
+        const cleanRules = Array.isArray(trade.confluences)
+          ? trade.confluences.map(c => typeof c === 'string' ? c.replace(/\s*\(MISSED\)$/i, '').trim() : (c?.text || '')).filter(Boolean)
+          : [];
+        tradeStrategies[targetKey] = {
+          name: trade.strategy || targetKey,
+          confluences: cleanRules.length > 0 ? cleanRules : ['Playbook criteria']
+        };
+      }
+    }
+    if (!targetKey && logStrategySelect.options.length > 0) {
+      targetKey = logStrategySelect.options[0].value;
+    }
+    activeStrategyKey = targetKey || 'reversal';
+    logStrategySelect.value = activeStrategyKey;
+  } else {
+    activeStrategyKey = targetKey || 'reversal';
+  }
+
+  updateModalStrategyHeader(activeStrategyKey);
+  renderConfluenceChecklist(activeStrategyKey);
+
+  // Restore checked confluences
+  const savedConfluences = Array.isArray(trade.confluences) ? trade.confluences : [];
+  const rows = document.querySelectorAll('.confluence-item-row');
+  rows.forEach(row => {
+    const labelText = row.querySelector('span')?.textContent?.trim() || '';
+    let shouldCheck = false;
+    if (savedConfluences.length > 0) {
+      const match = savedConfluences.find(c => {
+        const cStr = typeof c === 'object' ? (c.text || '') : String(c || '');
+        return cStr.replace(/\s*\(MISSED\)$/i, '').trim().toLowerCase() === labelText.toLowerCase();
+      });
+      if (match !== undefined) {
+        shouldCheck = typeof match === 'object' ? Boolean(match.met) : !/\(MISSED\)$/i.test(String(match));
+      } else if (trade.isCompliant) {
+        shouldCheck = true;
+      }
+    } else if (trade.isCompliant) {
+      shouldCheck = true;
+    }
+    row.classList.toggle('checked', shouldCheck);
+  });
+
+  if (typeof onConfluenceRowToggled === 'function') {
+    onConfluenceRowToggled();
+  }
+  if (typeof performConfluenceVerification === 'function') {
+    performConfluenceVerification();
+  }
+
+  const breachSelect = document.getElementById('breach-reason-select');
+  if (breachSelect && trade.breachReason) {
+    if (!breachSelect.querySelector(`option[value="${CSS.escape ? CSS.escape(trade.breachReason) : trade.breachReason}"]`)) {
+      const opt = document.createElement('option');
+      opt.value = trade.breachReason;
+      opt.textContent = trade.breachReason;
+      breachSelect.appendChild(opt);
+    }
+    breachSelect.value = trade.breachReason;
+  }
+
+  // Restore P&L and sign
+  const pnlNum = Number(trade.pnl) || 0;
+  if (typeof setPnlSign === 'function') {
+    setPnlSign(pnlNum < 0 ? '-' : '+');
+  }
+  const pnlInput = document.getElementById('trade-pnl-input');
+  if (pnlInput) {
+    pnlInput.value = pnlNum === 0 ? '0' : String(Math.abs(pnlNum));
+  }
+  if (typeof updateAccountImpactReadout === 'function') {
+    updateAccountImpactReadout();
+  }
+
+  // Restore Multi-Timeframe Screenshots
+  const existingScreenshots = (typeof window.getTradeScreenshots === 'function')
+    ? window.getTradeScreenshots(trade)
+    : (Array.isArray(trade.screenshots) && trade.screenshots.length > 0
+      ? trade.screenshots
+      : (trade.screenshotUrl ? [{ url: trade.screenshotUrl, label: '15M', timeframe: '15M' }] : []));
+  if (typeof resetScreenshotInputs === 'function') {
+    resetScreenshotInputs(existingScreenshots);
+  }
+
+  // Restore Debrief & Retrospective inputs
+  let debrief = trade.debrief || null;
+  if (!debrief) {
+    try {
+      const storedDebriefs = JSON.parse(localStorage.getItem('dma_trade_debriefs') || '{}');
+      debrief = storedDebriefs[trade.id] || null;
+    } catch (_) {}
+  }
+
+  activeLogGrade = debrief?.grade || (trade.isCompliant ? 'A+' : 'F');
+  activeLogGradeTitle = debrief?.title || (trade.isCompliant ? 'Flawless Discipline' : 'Rule Breach');
+  activeLogEmotion = debrief?.emotion || 'Calm & Detached';
+  activeLogExit = debrief?.exitQuality || 'Target Hit';
+  isLogGradeManuallySet = true;
+
+  document.querySelectorAll('#log-debrief-grades-picker .debrief-grade-btn').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-grade') === activeLogGrade);
+  });
+  document.querySelectorAll('#log-debrief-emotion-picker .debrief-pill').forEach(p => {
+    const em = p.getAttribute('data-emotion') || '';
+    const isMatch = em === activeLogEmotion || (activeLogEmotion.toLowerCase().includes('calm') && em.toLowerCase().includes('calm'));
+    p.classList.toggle('active', isMatch);
+  });
+  document.querySelectorAll('#log-debrief-exit-picker .debrief-pill').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-exit') === activeLogExit);
+  });
+
+  const lessonsInput = document.getElementById('log-debrief-lessons-input');
+  if (lessonsInput) {
+    const rawNotes = debrief?.lessons || trade.retrospective || trade.notes || '';
+    const isBoilerplate = rawNotes === 'Executed with 100% adherence to playbook confluences.' ||
+      rawNotes === 'Executed with 100% adherence to trading playbook.' ||
+      rawNotes.startsWith('Rule breach detected:');
+    lessonsInput.value = isBoilerplate ? '' : rawNotes;
+  }
+}
+window.openEditTradeModal = openEditTradeModal;
+
 function closeLogTradeModal() {
   const modal = document.getElementById('log-trade-modal');
   const backdrop = document.getElementById('log-trade-backdrop');
   if (!modal || !backdrop) return;
+
+  currentEditingTradeId = null;
+
+  const headingEl = document.getElementById('log-modal-heading');
+  if (headingEl) headingEl.textContent = 'POST-TRADE DEBRIEF & AUDIT';
+  const submitBtn = document.getElementById('commit-trade-btn');
+  if (submitBtn) submitBtn.textContent = 'COMMIT AUDITED TRADE & DEBRIEF';
 
   modal.classList.remove('open');
   modal.setAttribute('aria-hidden', 'true');
@@ -4122,7 +4578,9 @@ if (logTradeForm) {
     const manualAsset = document.getElementById('trade-asset-input')?.value?.trim().toUpperCase();
     const asset = manualAsset || document.querySelector('#log-asset-group .pill.active')?.getAttribute('data-asset') || 'XAUUSD';
     const direction = activeDirection.toUpperCase();
-    const strategyName = tradeStrategies[activeStrategyKey]?.name || 'A+ Setup Reversal';
+    const strategySelectEl = document.getElementById('log-strategy-select');
+    const selectedStrategyText = strategySelectEl?.options[strategySelectEl.selectedIndex]?.textContent?.trim();
+    const strategyName = tradeStrategies[activeStrategyKey]?.name || selectedStrategyText || 'A+ Setup Reversal';
     
     // Automatically perform verification if user hasn't tapped verify yet
     if (!isConfluencesVerified) {
@@ -4184,13 +4642,24 @@ if (logTradeForm) {
       lessons: debriefLessons
     };
 
-    // Create trade object
-    const newTrade = {
-      id: Date.now(),
+    const isEditing = currentEditingTradeId !== null && currentEditingTradeId !== undefined;
+    let existingTrade = null;
+    if (isEditing) {
+      try {
+        const storedList = JSON.parse(localStorage.getItem('dma_trades') || '[]');
+        existingTrade = storedList.find(t => String(t.id) === String(currentEditingTradeId)) || null;
+      } catch (_) {}
+    }
+
+    // Create or update trade object (preserving original ID & timestamp when editing)
+    const tradeId = existingTrade ? existingTrade.id : Date.now();
+    const tradeRecord = {
+      ...(existingTrade || {}),
+      id: tradeId,
       asset,
       direction: activeDirection,
       entryPrice: Math.abs(pnlFinal) || 0,
-      createdAt: new Date().toISOString(),
+      createdAt: existingTrade?.createdAt || new Date().toISOString(),
       strategy: strategyName,
       strategyKey: activeStrategyKey,
       outcome: pnlFinal >= 0 ? 'win' : 'loss',
@@ -4213,14 +4682,21 @@ if (logTradeForm) {
       debrief: debriefData,
       retrospective: debriefLessons,
       notes: debriefLessons || (isCompliant ? 'Executed with 100% adherence to playbook confluences.' : `Rule breach detected: ${breachReason || 'Confluences missed'}`),
-      date: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: getUserPreferences().timezone }),
-      timestamp: Date.now()
+      date: existingTrade?.date || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: getUserPreferences().timezone }),
+      timestamp: existingTrade?.timestamp || Date.now(),
+      updatedAt: Date.now()
     };
 
-    // Store in localStorage for Journal
+    // Store / update in localStorage for Journal
     try {
       const stored = JSON.parse(localStorage.getItem('dma_trades') || '[]');
-      stored.unshift(newTrade);
+      if (isEditing) {
+        const idx = stored.findIndex(t => String(t.id) === String(tradeId));
+        if (idx >= 0) stored[idx] = tradeRecord;
+        else stored.unshift(tradeRecord);
+      } else {
+        stored.unshift(tradeRecord);
+      }
       localStorage.setItem('dma_trades', JSON.stringify(stored));
     } catch (err) {
       console.warn('Storage error', err);
@@ -4229,13 +4705,13 @@ if (logTradeForm) {
     // Persist Debrief lookup in dma_trade_debriefs for instant Inspector access
     try {
       const storedDebriefs = JSON.parse(localStorage.getItem('dma_trade_debriefs') || '{}');
-      storedDebriefs[newTrade.id] = debriefData;
+      storedDebriefs[tradeRecord.id] = debriefData;
       localStorage.setItem('dma_trade_debriefs', JSON.stringify(storedDebriefs));
     } catch (_) {}
 
     // Persist to Firebase Firestore Backend
     if (window.DMA_DB && typeof window.DMA_DB.saveTrade === 'function') {
-      window.DMA_DB.saveTrade(newTrade).catch(err => {
+      window.DMA_DB.saveTrade(tradeRecord).catch(err => {
         console.warn('[DMA Backend] Firestore saveTrade error:', err);
       });
     }
@@ -4246,7 +4722,7 @@ if (logTradeForm) {
     }
     // Live update on journal.html if present
     if (typeof window.refreshJournal === 'function') {
-      window.refreshJournal();
+      window.refreshJournal(true);
     }
     // Live update on playbook grid if present
     if (typeof window.refreshPlaybookGrid === 'function') {
@@ -4256,7 +4732,14 @@ if (logTradeForm) {
     closeLogTradeModal();
 
     // Feedback Alert via in-app toast
-    if (isCompliant) {
+    if (isEditing) {
+      showAppToast({
+        title: 'Trade Updated!',
+        message: `${asset} ${direction} (${formatMoney(pnlFinal)})\nUpdated under ${strategyName} · Grade ${debriefData.grade}.`,
+        type: isCompliant ? 'success' : 'warning',
+        duration: 4500
+      });
+    } else if (isCompliant) {
       showAppToast({
         title: 'Audited Trade Committed!',
         message: `${asset} ${direction} (${formatMoney(pnlFinal)})\nGrade: ${debriefData.grade} (${debriefData.emotion}) · 100% Plan Compliance (${met}/${total} Confluences Verified).`,
@@ -4281,6 +4764,7 @@ if (logTradeForm) {
 // Prevents active trade drafts and forms from vanishing when minimizing the app
 // ==========================================================================
 function saveTradeDraft() {
+  if (currentEditingTradeId !== null) return;
   const modal = document.getElementById('log-trade-modal');
   if (!modal || !modal.classList.contains('open')) return;
 
@@ -4443,6 +4927,9 @@ document.addEventListener('visibilitychange', () => {
     saveTradeDraft();
   } else if (document.visibilityState === 'visible') {
     restoreTradeDraft();
+    if (typeof window.updateDashboardMetrics === 'function') {
+      window.updateDashboardMetrics();
+    }
     // Silently sync background cloud data without full-page reloads
     if (window.DMA_DB && window.firebaseAuth?.currentUser) {
       window.DMA_DB.syncUserData(window.firebaseAuth.currentUser.uid);
@@ -5481,6 +5968,10 @@ function loadSavedPlaybooks() {
         logStrategySelect.value = currentSelected;
       }
     }
+    // 4. Refresh Journal playbook filter options if on journal.html
+    if (typeof window.populateJournalPlaybookFilters === 'function') {
+      window.populateJournalPlaybookFilters();
+    }
   } catch (err) {
     console.warn('Could not load playbooks', err);
   }
@@ -5821,6 +6312,9 @@ window.addEventListener('dma-data-synced', () => {
     }
     if (typeof window.refreshJournal === 'function') {
       window.refreshJournal(false);
+    }
+    if (typeof window.populateJournalPlaybookFilters === 'function') {
+      window.populateJournalPlaybookFilters();
     }
     const syncBadge = document.getElementById('cloud-sync-text');
     if (syncBadge) syncBadge.textContent = 'Cloud Synced';
