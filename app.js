@@ -1753,6 +1753,18 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       } catch (_) {}
 
+      if (pbMap.size === 0 && typeof tradeStrategies === 'object' && tradeStrategies) {
+        let deletedIds = [];
+        try {
+          deletedIds = JSON.parse(localStorage.getItem('dma_deleted_playbooks') || '[]').map(String);
+        } catch (_) {}
+        Object.entries(tradeStrategies).forEach(([key, strat]) => {
+          if (!deletedIds.includes(String(key)) && strat?.name) {
+            pbMap.set(String(key).toLowerCase(), { key, name: strat.name });
+          }
+        });
+      }
+
       const entries = Array.from(pbMap.values());
       const pbSelect = document.getElementById('journal-playbook-filter');
       if (pbSelect) {

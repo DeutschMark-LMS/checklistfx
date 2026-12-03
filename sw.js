@@ -3,7 +3,7 @@
 // Stale-While-Revalidate for app shell, Cache-First for Google Fonts,
 // and Network-Only pass-through for Firebase Firestore/Auth.
 
-const CACHE_NAME = 'checklistfx-pwa-v11';
+const CACHE_NAME = 'checklistfx-pwa-v12';
 const FONT_CACHE_NAME = 'checklistfx-fonts-v1';
 
 const PRECACHE_SHELL = [
@@ -138,7 +138,26 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 4. App Shell & Static Assets: Stale-While-Revalidate with search query tolerance
+  // 4. App Shell JS/CSS: Network-First with Cache Fallback so code updates apply immediately
+  if (url.pathname.endsWith('.js') || url.pathname.endsWith('.css')) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        try {
+          const networkResponse = await fetch(event.request);
+          if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+            cache.put(event.request, networkResponse.clone());
+          }
+          return networkResponse;
+        } catch (_) {
+          const cachedResponse = await cache.match(event.request, { ignoreSearch: true });
+          return cachedResponse || new Response('Asset unavailable offline', { status: 503, headers: { 'Content-Type': 'text/plain' } });
+        }
+      })
+    );
+    return;
+  }
+
+  // 5. Other Static Assets: Stale-While-Revalidate with search query tolerance
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
       const cachedResponse = await cache.match(event.request, { ignoreSearch: true });
