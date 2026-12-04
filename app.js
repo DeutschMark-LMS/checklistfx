@@ -1751,58 +1751,6 @@ document.addEventListener('DOMContentLoaded', () => {
           });
         } catch (_) {}
       }
-      try {
-        const trades = JSON.parse(localStorage.getItem('dma_trades') || '[]');
-        trades.forEach(t => {
-          const key = String(t.strategyKey || '').trim();
-          const name = String(t.strategy || '').trim();
-          if (key && !pbMap.has(key.toLowerCase())) {
-            const nameAlreadyPresent = Array.from(pbMap.values()).some(item => item.name.toLowerCase() === name.toLowerCase());
-            if (!nameAlreadyPresent) {
-              pbMap.set(key.toLowerCase(), { key, name: name || key });
-            }
-          }
-        });
-      } catch (_) {}
-
-      try {
-        const deletedIds = new Set(JSON.parse(localStorage.getItem('dma_deleted_playbooks') || '[]').map(id => String(id).toLowerCase()));
-        const strategies = typeof tradeStrategies === 'object' && tradeStrategies ? tradeStrategies : {};
-        Object.entries(strategies).forEach(([key, strat]) => {
-          const normalizedKey = String(key).trim();
-          const name = String(strat?.name || '').trim();
-          if (normalizedKey && name && !deletedIds.has(normalizedKey.toLowerCase()) && !pbMap.has(normalizedKey.toLowerCase())) {
-            pbMap.set(normalizedKey.toLowerCase(), { key: normalizedKey, name });
-          }
-        });
-      } catch (_) {}
-
-      if (pbMap.size === 0) {
-        let deletedIds = [];
-        try {
-          deletedIds = JSON.parse(localStorage.getItem('dma_deleted_playbooks') || '[]').map(String);
-        } catch (_) {}
-        let fallbackStrategies = null;
-        try {
-          if (typeof tradeStrategies === 'object' && tradeStrategies) {
-            fallbackStrategies = tradeStrategies;
-          }
-        } catch (_) {}
-        if (!fallbackStrategies) {
-          fallbackStrategies = {
-            reversal: { name: 'A+ Setup Reversal' },
-            trend: { name: 'Trend Continuation' },
-            impulse: { name: 'Liquidity Sweep' },
-            breakout: { name: 'London Open Breakout' }
-          };
-        }
-        Object.entries(fallbackStrategies).forEach(([key, strat]) => {
-          if (!deletedIds.includes(String(key)) && strat?.name) {
-            pbMap.set(String(key).toLowerCase(), { key, name: strat.name });
-          }
-        });
-      }
-
       const entries = Array.from(pbMap.values());
       const pbSelect = document.getElementById('journal-playbook-filter');
       if (pbSelect) {
