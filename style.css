@@ -2879,6 +2879,14 @@ body.filter-open .filter-sheet {
   transform: translateY(0);
 }
 
+#log-trade-backdrop {
+  z-index: 104;
+}
+
+#log-trade-modal {
+  z-index: 105;
+}
+
 @media (min-width: 640px) {
   .log-trade-modal {
     top: 50%;

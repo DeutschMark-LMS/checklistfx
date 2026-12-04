@@ -2178,6 +2178,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (debriefBtnText) debriefBtnText.textContent = 'Audit / Grade Trade';
       }
 
+      inspectorModal.setAttribute('data-active-trade-id', currentInspectedTradeId || '');
       inspectorModal.classList.add('open');
       inspectorModal.setAttribute('aria-hidden', 'false');
       if (inspectorBackdrop) inspectorBackdrop.classList.add('open');
@@ -2194,9 +2195,11 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     if (editTradeBtn) {
-      editTradeBtn.addEventListener('click', () => {
-        if (!currentInspectedTradeId) return;
-        const tradeIdToEdit = currentInspectedTradeId;
+      editTradeBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const tradeIdToEdit = currentInspectedTradeId || currentInspectedCard?.getAttribute('data-trade-id') || inspectorModal?.getAttribute('data-active-trade-id');
+        if (!tradeIdToEdit) return;
         closeTradeInspector();
         if (typeof window.openEditTradeModal === 'function') {
           window.openEditTradeModal(tradeIdToEdit);
@@ -3505,7 +3508,7 @@ function openEditTradeModal(tradeId) {
     storedTrades = JSON.parse(localStorage.getItem('dma_trades') || '[]');
   } catch (_) {}
 
-  const trade = storedTrades.find(t => String(t.id) === String(tradeId));
+  const trade = storedTrades.find(t => String(t.id) === String(tradeId) || (t.timestamp && String(t.timestamp) === String(tradeId)));
   if (!trade) {
     if (typeof showAppToast === 'function') {
       showAppToast({

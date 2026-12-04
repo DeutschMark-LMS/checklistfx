@@ -3,7 +3,7 @@
 // Stale-While-Revalidate for app shell, Cache-First for Google Fonts,
 // and Network-Only pass-through for Firebase Firestore/Auth.
 
-const CACHE_NAME = 'checklistfx-pwa-v12';
+const CACHE_NAME = 'checklistfx-pwa-v13';
 const FONT_CACHE_NAME = 'checklistfx-fonts-v1';
 
 const PRECACHE_SHELL = [
@@ -49,7 +49,7 @@ self.addEventListener('install', (event) => {
       await Promise.allSettled(
         PRECACHE_SHELL.map(async (url) => {
           try {
-            const resp = await fetch(url);
+            const resp = await fetch(url, { cache: 'reload' });
             if (resp && (resp.status === 200 || resp.type === 'opaque')) {
               await cache.put(url, resp);
             }
