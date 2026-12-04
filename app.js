@@ -1149,7 +1149,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       card.className = `trade-card ${t.isCompliant ? 'followed' : 'broken'}`;
-      card.setAttribute('data-trade-id', t.id || Date.now());
+      card.setAttribute('data-trade-id', t.id || t.timestamp || Date.now());
       card.setAttribute('data-asset', t.asset || 'XAUUSD');
       card.setAttribute('data-direction', (t.direction || 'long').toLowerCase());
       card.setAttribute('data-setup', t.strategyKey || 'reversal');
@@ -1738,6 +1738,18 @@ document.addEventListener('DOMContentLoaded', () => {
           const name = String(pb.name || key).trim();
           if (key && name) pbMap.set(key.toLowerCase(), { key, name });
         });
+      } else {
+        try {
+          const deletedIds = JSON.parse(localStorage.getItem('dma_deleted_playbooks') || '[]').map(String);
+          const customSaved = JSON.parse(localStorage.getItem('dma_custom_playbooks') || '[]');
+          customSaved.forEach(cp => {
+            const key = String(cp.id || cp.key || '').trim();
+            const name = String(cp.name || key).trim();
+            if (key && name && !deletedIds.includes(key)) {
+              pbMap.set(key.toLowerCase(), { key, name });
+            }
+          });
+        } catch (_) {}
       }
       try {
         const trades = JSON.parse(localStorage.getItem('dma_trades') || '[]');
@@ -1753,12 +1765,38 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       } catch (_) {}
 
-      if (pbMap.size === 0 && typeof tradeStrategies === 'object' && tradeStrategies) {
+      try {
+        const deletedIds = new Set(JSON.parse(localStorage.getItem('dma_deleted_playbooks') || '[]').map(id => String(id).toLowerCase()));
+        const strategies = typeof tradeStrategies === 'object' && tradeStrategies ? tradeStrategies : {};
+        Object.entries(strategies).forEach(([key, strat]) => {
+          const normalizedKey = String(key).trim();
+          const name = String(strat?.name || '').trim();
+          if (normalizedKey && name && !deletedIds.has(normalizedKey.toLowerCase()) && !pbMap.has(normalizedKey.toLowerCase())) {
+            pbMap.set(normalizedKey.toLowerCase(), { key: normalizedKey, name });
+          }
+        });
+      } catch (_) {}
+
+      if (pbMap.size === 0) {
         let deletedIds = [];
         try {
           deletedIds = JSON.parse(localStorage.getItem('dma_deleted_playbooks') || '[]').map(String);
         } catch (_) {}
-        Object.entries(tradeStrategies).forEach(([key, strat]) => {
+        let fallbackStrategies = null;
+        try {
+          if (typeof tradeStrategies === 'object' && tradeStrategies) {
+            fallbackStrategies = tradeStrategies;
+          }
+        } catch (_) {}
+        if (!fallbackStrategies) {
+          fallbackStrategies = {
+            reversal: { name: 'A+ Setup Reversal' },
+            trend: { name: 'Trend Continuation' },
+            impulse: { name: 'Liquidity Sweep' },
+            breakout: { name: 'London Open Breakout' }
+          };
+        }
+        Object.entries(fallbackStrategies).forEach(([key, strat]) => {
           if (!deletedIds.includes(String(key)) && strat?.name) {
             pbMap.set(String(key).toLowerCase(), { key, name: strat.name });
           }
@@ -2240,7 +2278,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // 3. Update localStorage for trades and debriefs
         try {
           const stored = JSON.parse(localStorage.getItem('dma_trades') || '[]');
-          const updated = stored.filter(t => String(t.id) !== String(tradeId));
+          const updated = stored.filter(t => String(t.id ?? t.timestamp) !== String(tradeId));
           localStorage.setItem('dma_trades', JSON.stringify(updated));
 
           const storedDebriefs = JSON.parse(localStorage.getItem('dma_trade_debriefs') || '{}');
@@ -2701,8 +2739,8 @@ document.addEventListener('DOMContentLoaded', () => {
     renderAllJournalTrades();
   }
 
-  // Ensure init runs
-  if (document.readyState === 'loading') {
+  // Ensure init runs after full script evaluation (defer scripts run with readyState === 'interactive')
+  if (document.readyState !== 'complete') {
     document.addEventListener('DOMContentLoaded', initJournalModule);
   } else {
     initJournalModule();
@@ -3520,7 +3558,7 @@ function openEditTradeModal(tradeId) {
     return;
   }
 
-  currentEditingTradeId = trade.id;
+  currentEditingTradeId = trade.id ?? trade.timestamp;
 
   const headingEl = document.getElementById('log-modal-heading');
   if (headingEl) headingEl.textContent = 'EDIT LOGGED TRADE';
@@ -4662,12 +4700,12 @@ if (logTradeForm) {
     if (isEditing) {
       try {
         const storedList = JSON.parse(localStorage.getItem('dma_trades') || '[]');
-        existingTrade = storedList.find(t => String(t.id) === String(currentEditingTradeId)) || null;
+        existingTrade = storedList.find(t => String(t.id ?? t.timestamp) === String(currentEditingTradeId)) || null;
       } catch (_) {}
     }
 
     // Create or update trade object (preserving original ID & timestamp when editing)
-    const tradeId = existingTrade ? existingTrade.id : Date.now();
+    const tradeId = existingTrade ? (existingTrade.id ?? currentEditingTradeId) : Date.now();
     const tradeRecord = {
       ...(existingTrade || {}),
       id: tradeId,
@@ -4706,7 +4744,7 @@ if (logTradeForm) {
     try {
       const stored = JSON.parse(localStorage.getItem('dma_trades') || '[]');
       if (isEditing) {
-        const idx = stored.findIndex(t => String(t.id) === String(tradeId));
+        const idx = stored.findIndex(t => String(t.id ?? t.timestamp) === String(tradeId));
         if (idx >= 0) stored[idx] = tradeRecord;
         else stored.unshift(tradeRecord);
       } else {
@@ -6347,7 +6385,7 @@ if (document.readyState === 'loading') {
 // ==========================================================================
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js?v=v14', { updateViaCache: 'none' }).then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=v15', { updateViaCache: 'none' }).then((reg) => {
       console.log('[PWA] ServiceWorker registered with scope:', reg.scope);
       // Force checking for updates immediately on load
       reg.update().catch(() => {});

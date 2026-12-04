@@ -1534,6 +1534,12 @@ input, textarea, select { font-family: inherit; color: var(--ink); background-co
   gap: 2.5rem;
 }
 
+.app-main.journal-main {
+  width: 100%;
+  max-width: 1440px;
+  gap: 1rem;
+}
+
 /* Metric Section */
 .dashboard-metric {
   display: flex;
@@ -7111,7 +7117,7 @@ body.filter-open .filter-sheet {
 /* ==========================================================================
    JOURNAL HERO & TOOLBAR RESPONSIVE REFINEMENTS
    ========================================================================== */
-@media (max-width: 960px) {
+@media (max-width: 1100px) {
   .journal-digest-bar,
   .journal-hero-grid {
     grid-template-columns: repeat(2, 1fr);
