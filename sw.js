@@ -3,7 +3,7 @@
 // Stale-While-Revalidate for app shell, Cache-First for Google Fonts,
 // and Network-Only pass-through for Firebase Firestore/Auth.
 
-const CACHE_NAME = 'checklistfx-pwa-v13';
+const CACHE_NAME = 'checklistfx-pwa-v14';
 const FONT_CACHE_NAME = 'checklistfx-fonts-v1';
 
 const PRECACHE_SHELL = [

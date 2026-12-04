@@ -6347,7 +6347,7 @@ if (document.readyState === 'loading') {
 // ==========================================================================
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js?v=v9').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=v14', { updateViaCache: 'none' }).then((reg) => {
       console.log('[PWA] ServiceWorker registered with scope:', reg.scope);
       // Force checking for updates immediately on load
       reg.update().catch(() => {});
